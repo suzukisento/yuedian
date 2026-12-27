@@ -1,0 +1,41 @@
+spring:
+  datasource:
+    driver-class-name: org.h2.Driver
+    url: jdbc:h2:mem:yuedian;MODE=MySQL;DATABASE_TO_LOWER=TRUE;CASE_INSENSITIVE_IDENTIFIERS=TRUE;DB_CLOSE_DELAY=-1
+    username: sa
+    password:
+  sql:
+    init:
+      mode: always
+      schema-locations: classpath:db/schema-h2.sql
+      data-locations: classpath:db/data-h2.sql
+      encoding: UTF-8
+  h2:
+    console:
+      enabled: false
+  data:
+    redis:
+      host: ${REDIS_HOST:127.0.0.1}
+      port: ${REDIS_PORT:6379}
+
+app:
+  jwt:
+    secret: yuedian-test-only-jwt-secret-with-at-least-32-characters
+  storage:
+    secret-key: yuedian-test-only-storage-secret
+  cache:
+    enabled: false
+  wechat:
+    miniapp:
+      appid: ""
+      secret: ""
+  sms:
+    provider: mock
+    debug-code: true
+  demo:
+    seed: false
+
+logging:
+  level:
+    com.yuedian: info
+    com.yuedian.mapper: warn
