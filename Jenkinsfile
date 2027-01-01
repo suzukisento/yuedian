@@ -66,14 +66,20 @@ pipeline {
                 expression { params.DEPLOY && params.DEPLOY_HOST?.trim() }
             }
             steps {
-                sshagent(credentials: [env.SSH_CREDENTIALS]) {
+                // 使用 Credentials Binding 的 sshUserPrivateKey，不依赖 SSH Agent 插件。
+                withCredentials([
+                    sshUserPrivateKey(
+                        credentialsId: env.SSH_CREDENTIALS,
+                        keyFileVariable: 'SSH_KEY'
+                    )
+                ]) {
                     dir(appDir) {
                         sh '''
-                            scp -o StrictHostKeyChecking=no \
+                            scp -i "$SSH_KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no \
                               "target/$JAR_NAME" \
                               "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_PATH/server/$JAR_NAME.new"
 
-                            ssh -o StrictHostKeyChecking=no \
+                            ssh -i "$SSH_KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no \
                               "$DEPLOY_USER@$DEPLOY_HOST" \
                               "cd '$DEPLOY_PATH/server' && \
                                mkdir -p backup && \
