@@ -1,7 +1,7 @@
 def appDir = 'server'
 
 pipeline {
-    agent { label 'docker' }
+    agent any
 
     options {
         disableConcurrentBuilds()
@@ -15,23 +15,22 @@ pipeline {
     }
 
     parameters {
-        string(name: 'REGISTRY', defaultValue: 'registry.example.com', description: '镜像仓库地址，不要带末尾 /')
-        string(name: 'IMAGE_TAG', defaultValue: '1.0.0', description: '后端镜像标签，例如 1.0.0')
-        booleanParam(name: 'DEPLOY', defaultValue: false, description: '是否发布后端到远程 Docker 主机')
+        string(name: 'APP_VERSION', defaultValue: '1.0.0', description: '与 pom.xml 中的版本一致，例如 1.0.0')
+        booleanParam(name: 'DEPLOY', defaultValue: false, description: '是否发布后端 jar 到远程服务器')
         string(name: 'DEPLOY_HOST', defaultValue: '', description: '远程部署主机 IP/域名')
         string(name: 'DEPLOY_USER', defaultValue: 'yuedian', description: '远程部署 SSH 用户')
-        string(name: 'DEPLOY_PATH', defaultValue: '/opt/yuedian', description: '远程 docker-compose 目录')
+        string(name: 'DEPLOY_PATH', defaultValue: '/opt/yuedian', description: '远程部署根目录')
+        string(name: 'SERVICE_NAME', defaultValue: 'yuedian', description: '远程 systemd 服务名')
+        string(name: 'HEALTH_URL', defaultValue: 'http://127.0.0.1:8080/api/public/health', description: '远程健康检查地址')
     }
 
     environment {
-        DOCKER_BUILDKIT = '1'
-        REGISTRY = "${params.REGISTRY}"
-        IMAGE_TAG = "${params.IMAGE_TAG}"
+        JAR_NAME = "yuedian-server-${params.APP_VERSION}.jar"
         DEPLOY_HOST = "${params.DEPLOY_HOST}"
         DEPLOY_USER = "${params.DEPLOY_USER}"
         DEPLOY_PATH = "${params.DEPLOY_PATH}"
-        SERVER_IMAGE = "${params.REGISTRY}/yuedian-server"
-        REGISTRY_CREDENTIALS = 'yuedian-registry'
+        SERVICE_NAME = "${params.SERVICE_NAME}"
+        HEALTH_URL = "${params.HEALTH_URL}"
         SSH_CREDENTIALS = 'yuedian-prod-ssh'
     }
 
@@ -53,42 +52,11 @@ pipeline {
             }
         }
 
-        stage('Backend Tests') {
+        stage('Test and Package') {
             steps {
                 dir(appDir) {
-                    sh '''
-                        docker run --rm \
-                          -v "$PWD:/workspace" \
-                          -v "$HOME/.m2:/root/.m2" \
-                          -w /workspace \
-                          maven:3.9-eclipse-temurin-17 \
-                          mvn -B test
-                    '''
-                }
-            }
-        }
-
-        stage('Build Server Image') {
-            steps {
-                dir(appDir) {
-                    sh 'docker build --pull -t "$SERVER_IMAGE:$IMAGE_TAG" .'
-                }
-            }
-        }
-
-        stage('Push Server Image') {
-            steps {
-                withCredentials([
-                    usernamePassword(
-                        credentialsId: env.REGISTRY_CREDENTIALS,
-                        usernameVariable: 'REGISTRY_USER',
-                        passwordVariable: 'REGISTRY_PASS'
-                    )
-                ]) {
-                    sh '''
-                        echo "$REGISTRY_PASS" | docker login "$REGISTRY" -u "$REGISTRY_USER" --password-stdin
-                        docker push "$SERVER_IMAGE:$IMAGE_TAG"
-                    '''
+                    sh 'mvn -B clean package'
+                    sh 'test -f "target/$JAR_NAME"'
                 }
             }
         }
@@ -99,15 +67,24 @@ pipeline {
             }
             steps {
                 sshagent(credentials: [env.SSH_CREDENTIALS]) {
-                    sh '''
-                        ssh -o StrictHostKeyChecking=no \
-                          "$DEPLOY_USER@$DEPLOY_HOST" \
-                          "cd '$DEPLOY_PATH' && \
-                           REGISTRY='$REGISTRY' IMAGE_TAG='$IMAGE_TAG' \
-                           docker compose -f docker-compose.yml -f docker-compose.ci.yml pull server && \
-                           REGISTRY='$REGISTRY' IMAGE_TAG='$IMAGE_TAG' \
-                           docker compose -f docker-compose.yml -f docker-compose.ci.yml up -d --no-build server"
-                    '''
+                    dir(appDir) {
+                        sh '''
+                            scp -o StrictHostKeyChecking=no \
+                              "target/$JAR_NAME" \
+                              "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_PATH/server/$JAR_NAME.new"
+
+                            ssh -o StrictHostKeyChecking=no \
+                              "$DEPLOY_USER@$DEPLOY_HOST" \
+                              "cd '$DEPLOY_PATH/server' && \
+                               mkdir -p backup && \
+                               if [ -f '$JAR_NAME' ]; then cp '$JAR_NAME' 'backup/$JAR_NAME.$BUILD_TAG'; fi && \
+                               mv '$JAR_NAME.new' '$JAR_NAME' && \
+                               sudo systemctl restart '$SERVICE_NAME' && \
+                               sleep 4 && \
+                               sudo systemctl is-active --quiet '$SERVICE_NAME' && \
+                               curl -fsS '$HEALTH_URL' >/dev/null"
+                        '''
+                    }
                 }
             }
         }
@@ -115,10 +92,10 @@ pipeline {
 
     post {
         success {
-            echo "Server build succeeded. Image: ${env.SERVER_IMAGE}:${env.IMAGE_TAG}"
+            echo "Server build succeeded. Jar: ${env.JAR_NAME}"
         }
         failure {
-            echo 'Server build failed. Check Maven tests, Docker build, registry login, or remote docker compose.'
+            echo 'Server build/deploy failed. Check Maven tests, SSH access, systemd, or health check.'
         }
     }
 }
